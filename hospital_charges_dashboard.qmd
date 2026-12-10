@@ -1,0 +1,339 @@
+---
+title: "Hospital Charges, Medicare Payments, and Community Health"
+author: "Ashritha Rudrapalli, Iris Chang, Aishani Ganguly"
+date: today
+format:
+  dashboard:
+    theme: cosmo
+    embed-resources: true
+    scrolling: true
+    code-fold: true
+    code-summary: "Show code"
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Introduction
+
+## Row
+
+### Column {width="65%"}
+
+::: {.card title="Why Hospital Prices Matter"}
+
+Hospital charges are not always the same as the amount hospitals actually receive from insurance companies or government programs like Medicare. Hospitals set their own prices for services, but the amount they receive can be different depending on how payments are calculated. Hospital prices also vary across different hospitals and states. This raises questions about why hospital charges differ across the country and whether these differences are related to the income and health of the communities hospitals serve.
+
+Our project examines hospital charges and Medicare payments alongside state-level measures of population health, insurance coverage, and income. We use two publicly available datasets. The Centers for Medicare & Medicaid Services (CMS) created the [Medicare Inpatient Hospitals by Provider and Service dataset](https://data.cms.gov/provider-summary-by-type-of-service/medicare-inpatient-hospitals/medicare-inpatient-hospitals-by-provider-and-service), and our 2015 file reports discharges, charges, and payments for 3,238 hospitals. The University of Wisconsin Population Health Institute, supported by the Robert Wood Johnson Foundation, produced the [2015 County Health Rankings analytic data](https://www.countyhealthrankings.org/health-data/methodology-and-sources/data-documentation/national-data-documentation-2010-2023), which includes health, insurance, and income measures. We join the two by state to compare hospital billing with the conditions of each state.
+
+The analysis is guided by three big-picture questions:
+
+- **Do hospitals in higher-income states bill more relative to Medicare payments?**
+- **Does Medicare pay hospitals more in states where people have poorer health?**
+- **Do states with a higher percentage of uninsured residents have higher average hospital charges?**
+
+These questions are important because hospital charges and payments are part of a larger conversation about healthcare costs and access. Comparing billing patterns with state-level income, health, and insurance measures can help us identify geographic patterns that may deserve further investigation. However, the analysis is descriptive: a relationship between two state-level measures does not show that one causes the other, and it does not tell us what an individual patient experiences.
+
+There are important limitations and ethical considerations. The Medicare dataset represents Original Medicare inpatient claims rather than all patients, insurance types, or healthcare services, and it excludes hospital-DRG combinations with 10 or fewer discharges. The County Health Rankings measures come from different source years and summarize populations at the state level, so they cannot capture differences between counties or individuals. Because we combine the datasets by state, every hospital in a state receives the same state-level health and income values. We will avoid making claims about individual patients or using these broad patterns to judge the quality of a particular hospital.
+
+:::
+
+### Column {width="35%"}
+
+::: {.card title="Hospital Care in Our Community"}
+
+![Seattle Children's hospital. Photo by [Sage Ross](https://commons.wikimedia.org/wiki/User:Ragesoss), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0), via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Seattle_Children%27s_hospital,_2014-10-13.jpg).](hospital.png)
+
+:::
+
+
+# Data Context
+
+## Row
+
+::: {.card title="Dataset 1: CMS Medicare Inpatient Hospitals"}
+The Centers for Medicare & Medicaid Services (CMS) created the publicly available [Medicare Inpatient Hospitals by Provider and Service dataset](https://data.cms.gov/provider-summary-by-type-of-service/medicare-inpatient-hospitals/medicare-inpatient-hospitals-by-provider-and-service). Our 2015 file contains 199,807 records covering 3,238 hospitals and 574 diagnosis-related groups (DRGs) in the 50 states and the District of Columbia. Each record uses Original Medicare Part A inpatient claims to summarize one hospital and one DRG. It reports discharge counts and average submitted covered charges, total payments, and Medicare payments. These records let us compare charges and payments across states, but they do not represent all patients or insurance programs. CMS also excludes hospital-DRG combinations with 10 or fewer discharges, so low-volume services are missing.
+:::
+
+::: {.card title="Dataset 2: County Health Rankings"}
+The University of Wisconsin Population Health Institute, supported by the Robert Wood Johnson Foundation, produced the publicly available [2015 County Health Rankings analytic data](https://www.countyhealthrankings.org/health-data/methodology-and-sources/data-documentation/national-data-documentation-2010-2023). Our file contains 3,193 records: 3,141 counties, 51 state-level records including the District of Columbia, and one national record. It combines health and socioeconomic measures from surveys and administrative sources. These include premature death (2010-2012), adults reporting poor or fair health (2006-2012), uninsurance (2012), and median household income (2013). We use the state-level records to compare conditions across states. However, they hide differences within states, come from different years, and do not specifically describe Medicare patients.
+:::
+
+## Row
+
+::: {.card title="Step 1: Loading the Data"}
+We load our packages and read the hospital file, keeping ID and ZIP codes as text so leading zeros are not lost.
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(plotly)
+library(scales)
+
+medicare <- read.csv(
+  "Medicare_IP_Hospitals_by_Provider_and_Service_2015.csv",
+  colClasses = c(
+    Rndrng_Prvdr_CCN = "character",
+    Rndrng_Prvdr_Zip5 = "character"
+  )
+)
+```
+:::
+
+## Row
+
+::: {.card title="Step 2: Joining by State"}
+We keep one health record per state so each hospital record matches only once. A left join retains every hospital record.
+
+```{r}
+state_health <- read.csv("county_health_data2015.csv", skip = 1) |>
+  filter(countycode == 0, state != "US") |>
+  select(
+    state,
+    premature_death = v001_rawvalue,
+    poor_or_fair_health = v002_rawvalue,
+    uninsured = v085_rawvalue,
+    median_household_income = v063_rawvalue
+  )
+
+joined_data <- medicare |>
+  left_join(state_health, join_by(Rndrng_Prvdr_State_Abrvtn == state))
+```
+:::
+
+## Row
+
+::: {.card title="Step 3: Creating the Charge-to-Payment Ratio"}
+We divide each average charge by its average Medicare payment so hospitals can be compared on the same scale. A ratio of 4 means the charge was four times the payment. We remove rows with missing values first, which mainly affects rows without a rural-urban code.
+
+```{r}
+clean_data <- joined_data |>
+  drop_na() |>
+  mutate(charge_to_payment_ratio =
+           Avg_Submtd_Cvrd_Chrg / Avg_Mdcr_Pymt_Amt)
+```
+:::
+
+# Question 1: Income and Hospital Billing Patterns
+
+## Row
+
+::: {.card title="Income and Hospital Billing"}
+**Do hospitals in higher-income states bill more relative to Medicare payments?**
+
+We use a map because it shows where states are located. This lets us see regional clusters and neighboring states with similar ratios.
+
+#### Map by State
+
+We summarize the data to one average ratio per state because the map needs one value for each state. We also use `mutate()` to build hover labels showing each state's income and ratio.
+
+```{r}
+state_summary <- clean_data |>
+  group_by(Rndrng_Prvdr_State_Abrvtn) |>
+  summarize(
+    median_household_income = first(median_household_income),
+    mean_ratio = mean(charge_to_payment_ratio),
+    .groups = "drop"
+  ) |>
+  mutate(
+    hover_text = paste0(
+      "State: ", Rndrng_Prvdr_State_Abrvtn,
+      "<br>Median household income: ", dollar(median_household_income),
+      "<br>Average charge-to-payment ratio: ", round(mean_ratio, 2)
+    )
+  )
+
+plot_ly(
+  data = state_summary,
+  type = "choropleth",
+  locations = ~Rndrng_Prvdr_State_Abrvtn,
+  locationmode = "USA-states",
+  z = ~mean_ratio,
+  text = ~hover_text,
+  hoverinfo = "text",
+  colors = "YlOrRd",
+  colorbar = list(title = "Average ratio"),
+  height = 500
+) |>
+  layout(geo = list(scope = "usa"))
+```
+
+#### Relationship with Income
+
+The map shows income only on hover, so we calculate a correlation to compare income and ratio across all states. A correlation ranges from -1 to 1, and values near 0 indicate a weak linear relationship.
+
+```{r}
+cor(state_summary$median_household_income, state_summary$mean_ratio)
+```
+
+#### Takeaway
+
+The highest ratios are in New Jersey, Nevada, and Florida, followed by California, Texas, and Colorado. Maryland has the lowest ratio, and Vermont and Massachusetts are also low. Many Southern states have moderately high to high ratios, while much of the North is lower. The pattern does not consistently follow income: New Jersey is a high-income state with the highest ratio, but Maryland and Massachusetts are high-income states with low ratios. The correlation is weak and slightly negative (about -0.18), so we do not find that hospitals in higher-income states bill more relative to Medicare payments. These are unweighted averages of hospital-DRG rows, and this comparison does not show cause and effect.
+:::
+
+# Question 2: Population Health and Medicare Payments
+
+## Row
+
+::: {.card width="65%" title="Population Health and Medicare Payments"}
+**Do hospitals in states with a higher percentage of adults reporting poor or fair health receive higher average Medicare payments per inpatient discharge?**
+
+We measure population health as the percentage of adults reporting poor or fair health. We use Medicare payment per discharge rather than total payments, since totals depend on how many patients each state treats. To calculate it, we multiply each row's average payment by its discharges, add these up by state, and divide by total discharges.
+
+```{r}
+state_payments <- joined_data |>
+  filter(
+    !is.na(poor_or_fair_health),
+    !is.na(Avg_Mdcr_Pymt_Amt),
+    Tot_Dschrgs > 0
+  ) |>
+  group_by(Rndrng_Prvdr_State_Abrvtn, poor_or_fair_health) |>
+  summarize(
+    medicare_per_discharge =
+      sum(Avg_Mdcr_Pymt_Amt * Tot_Dschrgs) / sum(Tot_Dschrgs),
+    .groups = "drop"
+  )
+```
+
+We use a scatterplot to compare the two measures. Each point is a state or D.C., and hovering identifies it. Points rising from left to right would support the proposed relationship.
+
+```{r}
+health_payment_plot <- ggplot(state_payments) +
+  geom_point(
+    aes(
+      x = poor_or_fair_health * 100,
+      y = medicare_per_discharge,
+      text = Rndrng_Prvdr_State_Abrvtn
+    ),
+    color = "blue"
+  ) +
+  labs(
+    x = "Adults reporting poor or fair health (%)",
+    y = "Average Medicare payment per discharge (USD)"
+  )
+
+ggplotly(health_payment_plot)
+```
+:::
+
+::: {.card width="35%" title="What We Found"}
+A correlation, from -1 to 1, measures the strength and direction of a linear relationship.
+
+```{r}
+cor(state_payments$poor_or_fair_health,
+    state_payments$medicare_per_discharge)
+```
+
+States with higher poor or fair health percentages tend to have **lower** Medicare payments per discharge (correlation about -0.49). Mississippi has about 21.5% and $8,254 per discharge, compared with Minnesota's 10.5% and $13,002. California is an exception, at about 18.4% and $14,409.
+
+We therefore do not find that Medicare pays more in states with poorer health. This is not cause and effect: hospital costs and diagnosis mix may differ, and the health measure covers all adults, not just Medicare patients.
+:::
+
+# Question 3: Uninsurance and Hospital Charges
+
+## Row
+
+::: {.card width="65%" title="Uninsured Residents and Hospital Charges"}
+**Do states with a higher percentage of uninsured residents have higher average hospital charges?**
+
+Hospitals set their own charges, and the cost of treating patients who cannot pay may be passed on to others. If so, states with more uninsured residents should have higher charges.
+
+We weight each average charge by its discharges, so a DRG with 11 discharges does not count as much as one with 2,000. We use `joined_data` to keep rows missing only rural-urban codes, and `arrange()` to order states by uninsured rate.
+
+```{r}
+state_charges <- joined_data |>
+  filter(!is.na(uninsured), !is.na(Avg_Submtd_Cvrd_Chrg), Tot_Dschrgs > 0) |>
+  group_by(Rndrng_Prvdr_State_Abrvtn, uninsured) |>
+  summarize(
+    avg_charge_per_discharge =
+      sum(Avg_Submtd_Cvrd_Chrg * Tot_Dschrgs) / sum(Tot_Dschrgs),
+    .groups = "drop"
+  ) |>
+  mutate(uninsured_pct = uninsured * 100) |>
+  arrange(uninsured_pct)
+```
+
+Each point is a state or D.C., and the dashed line shows the overall trend. Hover over a point to see its values.
+
+```{r}
+charge_plot <- ggplot(state_charges, aes(uninsured_pct, avg_charge_per_discharge)) +
+  geom_point(
+    aes(text = paste0(
+      Rndrng_Prvdr_State_Abrvtn,
+      "<br>Uninsured: ", round(uninsured_pct, 1), "%",
+      "<br>Avg charge: ", dollar(avg_charge_per_discharge)
+    )),
+    color = "maroon",
+    size = 2.5
+  ) +
+  geom_smooth(method = "lm", se = FALSE, linetype = "dashed", color = "darkgray") +
+  scale_y_continuous(labels = dollar) +
+  labs(
+    x = "Residents without health insurance (%)",
+    y = "Average billed charge per discharge (USD)"
+  )
+
+ggplotly(charge_plot, tooltip = "text")
+```
+:::
+
+::: {.card width="35%" title="What We Found"}
+Pearson correlation measures linear association, and Spearman measures whether the rankings move together; both range from -1 to 1. The slope estimates the change in charges per percentage point of uninsurance.
+
+```{r}
+cor(state_charges$uninsured_pct, state_charges$avg_charge_per_discharge)
+cor(state_charges$uninsured_pct, state_charges$avg_charge_per_discharge,
+    method = "spearman")
+coef(lm(avg_charge_per_discharge ~ uninsured_pct, data = state_charges))
+```
+
+States with higher uninsured rates tend to have higher charges, a weak to moderate relationship (Pearson 0.38, Spearman 0.37). Each additional percentage point is associated with about $1,200 more per discharge.
+
+The trend has exceptions. California, Nevada, New Jersey, and Alaska charge much more than it suggests, while Massachusetts and Maryland have relatively low charges.
+
+This does not show cause and effect. Cost of living, hospital competition, and diagnoses may matter, and the uninsured rates are from 2012 while the charges are from 2015.
+:::
+
+# Conclusion
+
+## Row
+
+::: {.card width="60%" title="Summary Takeaways"}
+Our project looked at whether hospital charges and Medicare payments in 2015 were connected to the income, health, and insurance coverage of the states where the hospitals are located. One of our main findings was that higher state income did not mean hospitals charged more compared to what Medicare paid. The map for Question 1 shows that New Jersey, Nevada, Florida, California, and Texas had some of the highest average charge-to-payment ratios, while Maryland, Massachusetts, and Vermont had low ones. The correlation between median household income and the average ratio was slightly negative (about -0.18). This suggests that wealthier states do not necessarily bill more compared to Medicare payments. Maryland's low ratio may be related to its state system for setting hospital rates, which is different from how most states operate and is not captured in our data.
+
+For Question 2, we found that states with worse overall health did not have higher Medicare payments. The percentage of adults reporting poor or fair health had a negative relationship with Medicare payment per discharge (a correlation of about -0.49). For example, Mississippi had about 21.5% of adults reporting poor or fair health, but its average payment was only about $8,254 per discharge. In comparison, Minnesota had a much lower rate of 10.5% and an average payment of about $13,002.
+
+Question 3 showed a different pattern: states with more uninsured residents tended to have higher billed charges. The correlation was about 0.38, with each extra percentage point of uninsured residents associated with roughly $1,200 more in charges per discharge. However, some states did not follow this trend. California, Nevada, New Jersey, and Alaska had much higher charges than the trend would suggest. Overall, the results show that charges and Medicare payments do not follow the same patterns.
+:::
+
+::: {.card width="40%" title="Limitations and Future Directions"}
+Our analysis also has some limitations. Since we joined the data by state, every hospital in the same state was assigned the same income and health values. This does not account for differences between counties or communities within a state. Our Medicare data only has Original Medicare inpatient claims and does not include hospital-DRG combinations with low discharge counts, so we cannot assume these results apply to privately insured or uninsured patients. Our analysis also uses only 51 observations, so a few states with unusually high or low values can noticeably affect the correlations.
+
+If billed charges are read as the cost of care, they would likely overestimate what is actually paid. Because of the missing patients and services, our state averages could also overestimate or underestimate charges for all hospital care, and we cannot tell which from these data.
+
+These graphs show patterns, but they cannot tell us whether income or insurance actually causes differences in hospital charges. If we continued this project, we would use county or hospital-level data, compare the same DRGs across states, include cost of living, and use more recent data to see whether these patterns still hold.
+:::
+
+# Group Information
+
+## Group Overview
+
+Our group is interested in whether hospital prices and Medicare payments are related to the health and economic conditions of the people living in the same state. Our lab section is AG, and our TA is Sophia Kam.
+
+## Group Members
+
+**Iris Chang** (The Information School, University of Washington; irisyjc@uw.edu) is interested in this topic because she wants to understand whether the high prices hospitals charge reflect the health needs of the communities they serve. She is interested in data science because she enjoys turning large, messy datasets into clear stories that can help people make better decisions.
+
+**Aishani Ganguly** (The Information School, University of Washington; aishag2@uw.edu) is interested in this topic because she wants to learn how health insurance coverage and income are connected to the cost of care. She is interested in informatics because she hopes to work on projects that make health information easier for people to access and understand.
+
+**Ashritha Rudrapalli** (The Information School, University of Washington; ar84@uw.edu) is interested in this topic because she wants to explore whether the cost of hospital care is fair to people in states with lower incomes and less health insurance coverage. She is interested in informatics because she enjoys using data to find patterns in how health systems work and hopes to build a career that uses data to improve access to care.
+
+# Coding Notes
+
+List any functions, packages, or Quarto features used in the dashboard that were not covered in class. For each one, briefly explain what it does, why it was useful, and how you learned to use it. In particular, explain that `plotly` creates the interactive state choropleth map and that a geographic map makes state-level patterns easier to explore than a standard scatterplot.
+
+- `cor()` (Pearson and Spearman) and `lm()`: These give a correlation coefficient and a line's slope so we can measure how strong the uninsured charge relationship is instead of judging it by eye. We learned them from R's help pages.
+- `geom_smooth(method = "lm")`: Draws the trend line on the scatterplot so the direction of the relationship is visible. We learned it from the ggplot2 reference.
+
